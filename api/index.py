@@ -72,8 +72,8 @@ async def lifespan(app: FastAPI):
 
     db_pool = await asyncpg.create_pool(
         DATABASE_URL,
-        min_size=1,
-        max_size=3,
+        min_size=0,
+        max_size=2,
         command_timeout=20,
         ssl="require",
     )
@@ -99,8 +99,10 @@ async def lifespan(app: FastAPI):
 
     session_service = DatabaseSessionService(
         db_url=adk_database_url(DATABASE_URL),
-        pool_size=2,
-        max_overflow=1,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=15,
+        pool_recycle=300,
         pool_pre_ping=True,
     )
     await session_service.prepare_tables()
