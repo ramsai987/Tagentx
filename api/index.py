@@ -202,11 +202,12 @@ async def process_message(message: dict[str, Any]) -> None:
     # when Vercel sends concurrent requests to different function instances.
     lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
     async with db_pool.acquire() as lock_conn:
-        await lock_conn.fetchval(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            lock_key,
-        )
-        try:
+        # Transaction-scoped advisory lock is safe with transaction poolers.
+        async with lock_conn.transaction():
+            await lock_conn.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                lock_key,
+            )
             session = await session_service.get_session(
                 app_name=APP_NAME,
                 user_id=sender_id,
@@ -240,11 +241,6 @@ async def process_message(message: dict[str, Any]) -> None:
                 answer = "I could not produce a response. Please try again."
 
             await send_telegram_message(chat_id, answer)
-        finally:
-            await lock_conn.execute(
-                "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                lock_key,
-            )
 
 
 @app.post("/telegram-webhook")
