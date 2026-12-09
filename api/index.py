@@ -13,7 +13,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import DatabaseSessionService
 from google.genai import types
 
-# Configure secrets in Vercel Project Settings. Never commit them.
+# Set these in Vercel Project -> Settings -> Environment Variables.
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
@@ -23,9 +23,11 @@ ALLOWED_USER_IDS = {
     for value in os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")
     if value.strip()
 }
+
 APP_NAME = "tagentx"
-MAX_TEXT_LENGTH = 12000
-TELEGRAM_CHUNK_SIZE = 3900
+MAX_BODY_BYTES = 1_000_000
+MAX_TEXT_LENGTH = 12_000
+TELEGRAM_CHUNK_SIZE = 3_900
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("tagentx")
@@ -34,11 +36,10 @@ runner: Runner | None = None
 session_service: DatabaseSessionService | None = None
 db_pool: asyncpg.Pool | None = None
 http_client: httpx.AsyncClient | None = None
-agent_lock = asyncio.Lock()
 
 
-def database_url_for_adk(url: str) -> str:
-    # ADK's SQLAlchemy async engine needs the asyncpg dialect.
+def adk_database_url(url: str) -> str:
+    """Convert a standard PostgreSQL URL to SQLAlchemy's asyncpg URL."""
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if url.startswith("postgresql://"):
@@ -50,49 +51,60 @@ def database_url_for_adk(url: str) -> str:
 async def lifespan(app: FastAPI):
     global runner, session_service, db_pool, http_client
 
-    missing = [
-        name for name, value in {
-            "TELEGRAM_BOT_TOKEN": BOT_TOKEN,
-            "TELEGRAM_WEBHOOK_SECRET": WEBHOOK_SECRET,
-            "GOOGLE_API_KEY": GOOGLE_API_KEY,
-            "DATABASE_URL": DATABASE_URL,
-            "TELEGRAM_ALLOWED_USER_IDS": ",".join(ALLOWED_USER_IDS),
-        }.items() if not value
-    ]
+    required = {
+        "TELEGRAM_BOT_TOKEN": BOT_TOKEN,
+        "TELEGRAM_WEBHOOK_SECRET": WEBHOOK_SECRET,
+        "GOOGLE_API_KEY": GOOGLE_API_KEY,
+        "DATABASE_URL": DATABASE_URL,
+        "TELEGRAM_ALLOWED_USER_IDS": ",".join(ALLOWED_USER_IDS),
+    }
+    missing = [key for key, value in required.items() if not value]
     if missing:
-        raise RuntimeError("Missing required environment variables: " + ", ".join(missing))
+        raise RuntimeError("Missing environment variables: " + ", ".join(missing))
 
-    if len(WEBHOOK_SECRET) < 32:
-        raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must contain at least 32 characters")
+    # Telegram accepts only A-Z, a-z, 0-9, underscore and hyphen here.
+    if (
+        len(WEBHOOK_SECRET) < 32
+        or len(WEBHOOK_SECRET) > 256
+        or not all(c.isalnum() or c in "_-" for c in WEBHOOK_SECRET)
+    ):
+        raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters")
 
-    # Restrict database connections per serverless instance.
     db_pool = await asyncpg.create_pool(
         DATABASE_URL,
         min_size=1,
         max_size=3,
-        command_timeout=15,
+        command_timeout=20,
         ssl="require",
     )
     async with db_pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS telegram_updates (
                 update_id BIGINT PRIMARY KEY,
-                status TEXT NOT NULL DEFAULT 'processing',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
+        # Keep the idempotency table bounded.
+        await conn.execute(
+            "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '7 days'"
+        )
 
     http_client = httpx.AsyncClient(
-        timeout=httpx.Timeout(25.0, connect=8.0),
+        timeout=httpx.Timeout(45.0, connect=10.0),
         limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
     )
 
-    # Load the ADK agent only after the deployment environment is configured.
+    # Import only after deployment environment variables are available.
     from X_Agent.agent import root_agent
 
     session_service = DatabaseSessionService(
-        db_url=database_url_for_adk(DATABASE_URL)
+        db_url=adk_database_url(DATABASE_URL),
+        pool_size=2,
+        max_overflow=1,
+        pool_pre_ping=True,
     )
+    await session_service.prepare_tables()
+
     runner = Runner(
         agent=root_agent,
         app_name=APP_NAME,
@@ -106,6 +118,8 @@ async def lifespan(app: FastAPI):
         await http_client.aclose()
     if db_pool:
         await db_pool.close()
+    if session_service:
+        await session_service.close()
 
 
 app = FastAPI(title="TaGentx Telegram Webhook", lifespan=lifespan)
@@ -114,6 +128,19 @@ app = FastAPI(title="TaGentx Telegram Webhook", lifespan=lifespan)
 @app.get("/")
 async def health():
     return {"status": "ok", "service": "TaGentx"}
+
+
+@app.get("/health")
+async def health_check():
+    if not db_pool or not http_client or not runner:
+        raise HTTPException(status_code=503, detail="Service not initialized")
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.fetchval("SELECT 1")
+    except Exception:
+        logger.exception("Health check database failure")
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "healthy"}
 
 
 async def send_telegram_message(chat_id: int, text: str) -> None:
@@ -132,63 +159,92 @@ async def send_telegram_message(chat_id: int, text: str) -> None:
             json={"chat_id": chat_id, "text": chunk},
         )
         response.raise_for_status()
-        payload = response.json()
-        if not payload.get("ok"):
-            raise RuntimeError("Telegram rejected sendMessage request")
+        result = response.json()
+        if not result.get("ok"):
+            raise RuntimeError("Telegram sendMessage was rejected")
 
 
 async def process_message(message: dict[str, Any]) -> None:
-    if runner is None or session_service is None:
-        raise RuntimeError("ADK runner is not initialized")
+    if runner is None or session_service is None or db_pool is None:
+        raise RuntimeError("ADK service is not initialized")
 
     chat = message.get("chat") or {}
+    sender = message.get("from") or {}
     chat_id = chat.get("id")
+    sender_id = str(sender.get("id", ""))
     text = message.get("text")
 
     if not isinstance(chat_id, int) or not isinstance(text, str):
         return
+
     if len(text) > MAX_TEXT_LENGTH:
         await send_telegram_message(chat_id, "Message too long. Please send a shorter message.")
         return
 
-    # One session per Telegram user/chat. The database preserves it across
-    # serverless invocations and restarts.
-    user_id = str((message.get("from") or {}).get("id", ""))
+    if text.strip() == "/start":
+        await send_telegram_message(
+            chat_id,
+            "TaGentx is online. Send me a message to start a conversation.",
+        )
+        return
+
+    if text.strip() == "/help":
+        await send_telegram_message(
+            chat_id,
+            "Send a text message and I will process it with the ADK agent.",
+        )
+        return
+
+    # One persistent ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
-    session = await session_service.get_session(
-        app_name=APP_NAME,
-        user_id=user_id,
-        session_id=session_id,
-    )
-    if session is None:
-        await session_service.create_session(
-            app_name=APP_NAME,
-            user_id=user_id,
-            session_id=session_id,
+    # A PostgreSQL advisory lock serializes messages for the same chat even
+    # when Vercel sends concurrent requests to different function instances.
+    lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
+    async with db_pool.acquire() as lock_conn:
+        await lock_conn.fetchval(
+            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+            lock_key,
         )
+        try:
+            session = await session_service.get_session(
+                app_name=APP_NAME,
+                user_id=sender_id,
+                session_id=session_id,
+            )
+            if session is None:
+                await session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=sender_id,
+                    session_id=session_id,
+                )
 
-    content = types.Content(
-        role="user",
-        parts=[types.Part(text=text)],
-    )
+            content = types.Content(
+                role="user",
+                parts=[types.Part(text=text)],
+            )
+            response_parts: list[str] = []
 
-    response_parts: list[str] = []
-    async with agent_lock:
-        async for event in runner.run_async(
-            user_id=user_id,
-            session_id=session_id,
-            new_message=content,
-        ):
-            if event.is_final_response() and event.content:
-                for part in event.content.parts or []:
-                    if part.text:
-                        response_parts.append(part.text)
+            async for event in runner.run_async(
+                user_id=sender_id,
+                session_id=session_id,
+                new_message=content,
+            ):
+                if event.is_final_response() and event.content:
+                    for part in event.content.parts or []:
+                        if part.text:
+                            response_parts.append(part.text)
 
-    answer = "\n".join(response_parts).strip()
-    if not answer:
-        answer = "I could not produce a response. Please try again."
-    await send_telegram_message(chat_id, answer)
+            answer = "\n".join(response_parts).strip()
+            if not answer:
+                answer = "I could not produce a response. Please try again."
+
+            await send_telegram_message(chat_id, answer)
+        finally:
+            await lock_conn.execute(
+                "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                lock_key,
+            )
 
 
 @app.post("/telegram-webhook")
@@ -199,12 +255,24 @@ async def telegram_webhook(
         alias="X-Telegram-Bot-Api-Secret-Token",
     ),
 ):
-    # Authenticate Telegram before parsing or processing the update.
+    # Verify Telegram's secret header before reading or processing the body.
     if not secret_header or not hmac.compare_digest(secret_header, WEBHOOK_SECRET):
         raise HTTPException(status_code=403, detail="Forbidden")
 
     if not db_pool:
         raise HTTPException(status_code=503, detail="Service unavailable")
+
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Request too large")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid content length")
+
+    raw_body = await request.body()
+    if len(raw_body) > MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Request too large")
 
     try:
         body = await request.json()
@@ -214,7 +282,7 @@ async def telegram_webhook(
     if not isinstance(body, dict) or not isinstance(body.get("update_id"), int):
         raise HTTPException(status_code=400, detail="Invalid Telegram update")
 
-    message = body.get("message") or body.get("edited_message")
+    message = body.get("message")
     if not isinstance(message, dict):
         return {"ok": True}
 
@@ -222,46 +290,46 @@ async def telegram_webhook(
     sender_id = str(sender.get("id", ""))
     chat = message.get("chat") or {}
 
-    # Only allow explicitly approved users in private chats.
+    # Only explicitly approved users in private chats can use the agent.
     if sender_id not in ALLOWED_USER_IDS or chat.get("type") != "private":
         logger.warning("Rejected unauthorized Telegram update")
         return {"ok": True}
 
     update_id = body["update_id"]
 
-    # Atomic idempotency claim prevents Telegram retries from running the
-    # same update twice. Failed processing releases the claim for retry.
+    # Atomic idempotency claim: Telegram may retry a webhook delivery.
     async with db_pool.acquire() as conn:
         inserted = await conn.fetchval(
-            """INSERT INTO telegram_updates(update_id, status)
-               VALUES($1, 'processing')
+            """INSERT INTO telegram_updates(update_id)
+               VALUES($1)
                ON CONFLICT(update_id) DO NOTHING
                RETURNING update_id""",
             update_id,
         )
+
     if inserted is None:
         return {"ok": True, "duplicate": True}
 
     try:
         await process_message(message)
-        async with db_pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE telegram_updates SET status='completed' WHERE update_id=$1",
-                update_id,
-            )
         return {"ok": True}
     except httpx.TimeoutException:
         logger.exception("Telegram or network request timed out")
     except httpx.HTTPStatusError:
         logger.exception("Telegram API returned an HTTP error")
+    except asyncpg.PostgresError:
+        logger.exception("PostgreSQL operation failed")
     except Exception:
-        # Do not log message text, tokens, or API credentials.
-        logger.exception("Message processing failed")
+        # Never log the message body, Telegram token, or Google API key.
+        logger.exception("ADK message processing failed")
 
+    # Delete the claim so Telegram's retry can attempt the update again.
     async with db_pool.acquire() as conn:
-        await conn.execute("DELETE FROM telegram_updates WHERE update_id=$1", update_id)
+        await conn.execute(
+            "DELETE FROM telegram_updates WHERE update_id=$1",
+            update_id,
+        )
 
-    # Non-2xx tells Telegram to retry this update.
     return JSONResponse(
         status_code=503,
         content={"ok": False, "error": "Temporary processing failure"},
