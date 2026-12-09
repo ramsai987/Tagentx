@@ -1,4 +1,4 @@
-import asyncio
+import re
 import hmac
 import logging
 import os
@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI):
     if (
         len(WEBHOOK_SECRET) < 32
         or len(WEBHOOK_SECRET) > 256
-        or not all(c.isalnum() or c in "_-" for c in WEBHOOK_SECRET)
+        or re.fullmatch(r"[A-Za-z0-9_-]{32,256}", WEBHOOK_SECRET) is None
     ):
         raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters")
 
@@ -203,7 +203,7 @@ async def process_message(message: dict[str, Any]) -> None:
     lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
     async with db_pool.acquire() as lock_conn:
         await lock_conn.fetchval(
-            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             lock_key,
         )
         try:
@@ -279,7 +279,7 @@ async def telegram_webhook(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
-    if not isinstance(body, dict) or not isinstance(body.get("update_id"), int):
+    if not isinstance(body, dict) or not isinstance(body.get("update_id"), int) or isinstance(body.get("update_id"), bool):
         raise HTTPException(status_code=400, detail="Invalid Telegram update")
 
     message = body.get("message")
