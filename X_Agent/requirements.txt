@@ -1,6 +1,1 @@
-adk 
-python 
-google-adk
-
-
-
+google-adk==2.16.0
