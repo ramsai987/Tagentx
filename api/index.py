@@ -145,14 +145,31 @@ async def health_check():
     return {"status": "healthy"}
 
 
+def split_telegram_text(text: str) -> list[str]:
+    """Split messages under Telegram's limit using UTF-16 code units."""
+    chunks: list[str] = []
+    current: list[str] = []
+    units = 0
+
+    for character in text:
+        character_units = len(character.encode("utf-16-le")) // 2
+        if units + character_units > TELEGRAM_CHUNK_SIZE:
+            chunks.append("".join(current))
+            current = []
+            units = 0
+        current.append(character)
+        units += character_units
+
+    if current:
+        chunks.append("".join(current))
+    return chunks or ["I could not generate a response."]
+
+
 async def send_telegram_message(chat_id: int, text: str) -> None:
     if not http_client:
         raise RuntimeError("HTTP client is not initialized")
 
-    chunks = [
-        text[i:i + TELEGRAM_CHUNK_SIZE]
-        for i in range(0, len(text), TELEGRAM_CHUNK_SIZE)
-    ] or ["I could not generate a response."]
+    chunks = split_telegram_text(text)
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     for chunk in chunks:
