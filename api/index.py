@@ -10,9 +10,6 @@ import asyncpg
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from google.adk.runners import Runner
-from google.adk.sessions import DatabaseSessionService
-from google.genai import types
 
 # Set these in Vercel Project -> Settings -> Environment Variables.
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -33,8 +30,9 @@ TELEGRAM_CHUNK_SIZE = 3_900
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("tagentx")
 
-runner: Runner | None = None
-session_service: DatabaseSessionService | None = None
+runner: Any | None = None
+session_service: Any | None = None
+genai_types: Any | None = None
 db_pool: asyncpg.Pool | None = None
 http_client: httpx.AsyncClient | None = None
 
@@ -83,7 +81,7 @@ def adk_database_url(url: str) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, session_service, db_pool, http_client
+    global runner, session_service, db_pool, http_client, genai_types
 
     startup_phase = "environment validation"
     try:
@@ -142,6 +140,11 @@ async def lifespan(app: FastAPI):
             timeout=httpx.Timeout(45.0, connect=10.0),
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
+
+        startup_phase = "Google ADK imports"
+        from google.adk.runners import Runner
+        from google.adk.sessions import DatabaseSessionService
+        from google.genai import types as genai_types
 
         startup_phase = "ADK agent import"
         from X_Agent.agent import root_agent
@@ -308,7 +311,9 @@ async def process_message(message: dict[str, Any]) -> None:
 
     # ADK's DatabaseSessionService uses database row-level locking for
     # concurrent PostgreSQL session writes across application instances.
-    content = types.Content(
+    if genai_types is None:
+        raise RuntimeError("Google GenAI types are not initialized")
+    content = genai_types.Content(
         role="user",
         parts=[types.Part(text=text)],
     )
