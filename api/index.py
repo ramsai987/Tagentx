@@ -85,76 +85,98 @@ def adk_database_url(url: str) -> str:
 async def lifespan(app: FastAPI):
     global runner, session_service, db_pool, http_client
 
-    required = {
-        "TELEGRAM_BOT_TOKEN": BOT_TOKEN,
-        "TELEGRAM_WEBHOOK_SECRET": WEBHOOK_SECRET,
-        "GOOGLE_API_KEY": GOOGLE_API_KEY,
-        "DATABASE_URL": DATABASE_URL,
-        "TELEGRAM_ALLOWED_USER_IDS": ",".join(ALLOWED_USER_IDS),
-    }
-    missing = [key for key, value in required.items() if not value]
-    if missing:
-        raise RuntimeError("Missing environment variables: " + ", ".join(missing))
-
-    # Telegram accepts only A-Z, a-z, 0-9, underscore and hyphen here.
-    if (
-        len(WEBHOOK_SECRET) < 32
-        or len(WEBHOOK_SECRET) > 256
-        or re.fullmatch(r"[A-Za-z0-9_-]{32,256}", WEBHOOK_SECRET) is None
-    ):
-        raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters")
-
-    db_pool = await asyncpg.create_pool(
-        asyncpg_database_url(DATABASE_URL),
-        min_size=0,
-        max_size=2,
-        command_timeout=20,
-        ssl="require",
-    )
-    async with db_pool.acquire() as conn:
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS telegram_updates (
-                update_id BIGINT PRIMARY KEY,
-                status TEXT NOT NULL DEFAULT 'processing',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        startup_phase = "environment validation"
+        try:
+            required = {
+            "TELEGRAM_BOT_TOKEN": BOT_TOKEN,
+            "TELEGRAM_WEBHOOK_SECRET": WEBHOOK_SECRET,
+            "GOOGLE_API_KEY": GOOGLE_API_KEY,
+            "DATABASE_URL": DATABASE_URL,
+            "TELEGRAM_ALLOWED_USER_IDS": ",".join(ALLOWED_USER_IDS),
+        }
+        missing = [key for key, value in required.items() if not value]
+        if missing:
+            raise RuntimeError("Missing environment variables: " + ", ".join(missing))
+    
+        # Telegram accepts only A-Z, a-z, 0-9, underscore and hyphen here.
+        if (
+            len(WEBHOOK_SECRET) < 32
+            or len(WEBHOOK_SECRET) > 256
+            or re.fullmatch(r"[A-Za-z0-9_-]{32,256}", WEBHOOK_SECRET) is None
+        ):
+            raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters")
+    
+            startup_phase = "PostgreSQL connection"
+            db_pool = await asyncpg.create_pool(
+            asyncpg_database_url(DATABASE_URL),
+            min_size=0,
+            max_size=2,
+            command_timeout=20,
+            ssl="require",
+        )
+            startup_phase = "Telegram updates table setup"
+            async with db_pool.acquire() as conn:
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS telegram_updates (
+                    update_id BIGINT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            # Migrate installations created by an earlier version.
+            await conn.execute(
+                "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processing'"
             )
-        """)
-        # Migrate installations created by an earlier version.
-        await conn.execute(
-            "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processing'"
+            await conn.execute(
+                "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+            )
+            # Retain processed-update markers for 30 days, then clean them up.
+            await conn.execute(
+                "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '30 days'"
+            )
+    
+            startup_phase = "HTTP client setup"
+            http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(45.0, connect=10.0),
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
-        await conn.execute(
-            "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+    
+        # Import only after deployment environment variables are available.
+            startup_phase = "ADK agent import"
+            from X_Agent.agent import root_agent
+    
+            startup_phase = "ADK database session service setup"
+            session_service = DatabaseSessionService(
+            db_url=adk_database_url(DATABASE_URL),
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=15,
+            pool_recycle=300,
+            pool_pre_ping=True,
         )
-        # Retain processed-update markers for 30 days, then clean them up.
-        await conn.execute(
-            "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '30 days'"
+            startup_phase = "ADK database table preparation"
+            await session_service.prepare_tables()
+    
+            startup_phase = "ADK runner setup"
+            runner = Runner(
+            agent=root_agent,
+            app_name=APP_NAME,
+            session_service=session_service,
         )
-
-    http_client = httpx.AsyncClient(
-        timeout=httpx.Timeout(45.0, connect=10.0),
-        limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
-    )
-
-    # Import only after deployment environment variables are available.
-    from X_Agent.agent import root_agent
-
-    session_service = DatabaseSessionService(
-        db_url=adk_database_url(DATABASE_URL),
-        pool_size=1,
-        max_overflow=0,
-        pool_timeout=15,
-        pool_recycle=300,
-        pool_pre_ping=True,
-    )
-    await session_service.prepare_tables()
-
-    runner = Runner(
-        agent=root_agent,
-        app_name=APP_NAME,
-        session_service=session_service,
-    )
+    except Exception:
+        logger.exception("Application startup failed during phase: %s", startup_phase)
+        if http_client:
+            await http_client.aclose()
+            http_client = None
+        if db_pool:
+            await db_pool.close()
+            db_pool = None
+        if session_service:
+            await session_service.close()
+            session_service = None
+        runner = None
+        raise
 
     logger.info("TaGentx webhook service initialized")
     yield
