@@ -266,7 +266,7 @@ async def process_message(message: dict[str, Any]) -> None:
                 if part.text:
                     response_parts.append(part.text)
 
-    answer = "\\n".join(response_parts).strip()
+    answer = "\n".join(response_parts).strip()
     if not answer:
         answer = "I could not produce a response. Please try again."
 
