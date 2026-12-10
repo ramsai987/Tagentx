@@ -1,5 +1,3 @@
-## WARNING DO NOT PUSH YOUR API KEYS , TELEGRAM TOKEN KEYS INTO GITHUB ---use gitignore
--------------------------
 # Telegram AI Agent Name As TaGentx
 
 ## 1. Project Overview
