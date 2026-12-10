@@ -1,6 +1,5 @@
 import re
 import hmac
-import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -227,24 +226,16 @@ async def process_message(message: dict[str, Any]) -> None:
     # One persistent ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
-    # Use a session-level advisory lock without opening a long-running SQL
-    # transaction. The direct PostgreSQL connection stays pinned until unlock.
+    # Use a transaction-scoped advisory lock only while creating the session.
+    # It is released before the Gemini request, so no DB transaction or pooled
+    # connection is held during model inference or Telegram delivery.
     lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
     async with db_pool.acquire() as lock_conn:
-        lock_acquired = False
-        deadline = asyncio.get_running_loop().time() + 45
-        try:
-            while not lock_acquired:
-                lock_acquired = await lock_conn.fetchval(
-                    "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-                    lock_key,
-                )
-                if lock_acquired:
-                    break
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise TimeoutError("Timed out waiting for this chat's previous request")
-                await asyncio.sleep(0.25)
-
+        async with lock_conn.transaction():
+            await lock_conn.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                lock_key,
+            )
             session = await session_service.get_session(
                 app_name=APP_NAME,
                 user_id=sender_id,
@@ -257,36 +248,29 @@ async def process_message(message: dict[str, Any]) -> None:
                     session_id=session_id,
                 )
 
-            content = types.Content(
-                role="user",
-                parts=[types.Part(text=text)],
-            )
-            response_parts: list[str] = []
+    # ADK's DatabaseSessionService uses database row-level locking for
+    # concurrent PostgreSQL session writes across application instances.
+    content = types.Content(
+        role="user",
+        parts=[types.Part(text=text)],
+    )
+    response_parts: list[str] = []
 
-            async for event in runner.run_async(
-                user_id=sender_id,
-                session_id=session_id,
-                new_message=content,
-            ):
-                if event.is_final_response() and event.content:
-                    for part in event.content.parts or []:
-                        if part.text:
-                            response_parts.append(part.text)
+    async for event in runner.run_async(
+        user_id=sender_id,
+        session_id=session_id,
+        new_message=content,
+    ):
+        if event.is_final_response() and event.content:
+            for part in event.content.parts or []:
+                if part.text:
+                    response_parts.append(part.text)
 
-            answer = "\n".join(response_parts).strip()
-            if not answer:
-                answer = "I could not produce a response. Please try again."
+    answer = "\\n".join(response_parts).strip()
+    if not answer:
+        answer = "I could not produce a response. Please try again."
 
-            await send_telegram_message(chat_id, answer)
-        finally:
-            if lock_acquired:
-                try:
-                    await lock_conn.fetchval(
-                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                        lock_key,
-                    )
-                except Exception:
-                    logger.exception("Could not explicitly release chat advisory lock")
+    await send_telegram_message(chat_id, answer)
 
 
 
