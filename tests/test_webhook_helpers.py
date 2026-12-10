@@ -20,16 +20,16 @@ def test_split_telegram_text_empty_input_has_fallback():
 
 def test_adk_database_url_converts_postgres_schemes():
     assert adk_database_url("postgres://user:pass@host/db") == (
-        "postgresql+asyncpg://user:pass@host/db"
+        "postgresql+asyncpg://user:pass@host/db?ssl=require"
     )
     assert adk_database_url("postgresql://user:pass@host/db") == (
-        "postgresql+asyncpg://user:pass@host/db"
+        "postgresql+asyncpg://user:pass@host/db?ssl=require"
     )
 
 
-def test_adk_database_url_preserves_asyncpg_url():
+def test_adk_database_url_adds_tls_to_existing_asyncpg_url():
     url = "postgresql+asyncpg://user:pass@host/db"
-    assert adk_database_url(url) == url
+    assert adk_database_url(url) == "postgresql+asyncpg://user:pass@host/db?ssl=require"
 
 
 def test_neon_connection_options_are_normalized_for_asyncpg():
