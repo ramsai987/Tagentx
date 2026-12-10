@@ -43,7 +43,7 @@ Do not commit real credentials to GitHub or paste them into public issues or scr
 
 ## 4. Deploy and check health
 
-Deploy the selected branch. After deployment, copy the HTTPS Vercel domain.
+Deploy the selected branch. Vercel's Python runtime is currently documented as Beta, so treat the first deployment as a monitored trial rather than assuming production reliability. After deployment, copy the HTTPS Vercel domain.
 
 - Open `https://YOUR-VERCEL-DOMAIN/`. Expect a basic service response.
 - Open `https://YOUR-VERCEL-DOMAIN/health`. Expect `{"status":"healthy"}` after all environment variables and PostgreSQL are configured.
@@ -57,7 +57,7 @@ Stop the local polling process first. In PowerShell, use the same token and secr
     $BOT_TOKEN = "YOUR_TELEGRAM_BOT_TOKEN"
     $WEBHOOK_SECRET = "YOUR_TELEGRAM_WEBHOOK_SECRET"
     $WEBHOOK_URL = "https://YOUR-VERCEL-DOMAIN/telegram-webhook"
-    $body = @{ url = $WEBHOOK_URL; secret_token = $WEBHOOK_SECRET; max_connections = 5; allowed_updates = @("message"); drop_pending_updates = $false } | ConvertTo-Json
+    $body = @{ url = $WEBHOOK_URL; secret_token = $WEBHOOK_SECRET; max_connections = 1; allowed_updates = @("message"); drop_pending_updates = $false } | ConvertTo-Json
     Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$BOT_TOKEN/setWebhook" -ContentType "application/json" -Body $body
 
 Verify:
