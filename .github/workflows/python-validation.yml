@@ -1,6 +1,7 @@
 name: Python validation
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - vercel-webhook-deployment
