@@ -1,4 +1,4 @@
-from api.index import adk_database_url, split_telegram_text
+from api.index import adk_database_url, asyncpg_database_url, split_telegram_text
 
 
 def utf16_units(value: str) -> int:
@@ -30,3 +30,11 @@ def test_adk_database_url_converts_postgres_schemes():
 def test_adk_database_url_preserves_asyncpg_url():
     url = "postgresql+asyncpg://user:pass@host/db"
     assert adk_database_url(url) == url
+
+
+def test_neon_connection_options_are_normalized_for_asyncpg():
+    url = "postgresql://user:pass@host/db?sslmode=require&channel_binding=require"
+    assert asyncpg_database_url(url) == "postgresql://user:pass@host/db"
+    assert adk_database_url(url) == (
+        "postgresql+asyncpg://user:pass@host/db?ssl=require"
+    )
