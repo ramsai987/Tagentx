@@ -1,5 +1,6 @@
 import re
 import hmac
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -81,12 +82,21 @@ async def lifespan(app: FastAPI):
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS telegram_updates (
                 update_id BIGINT PRIMARY KEY,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                status TEXT NOT NULL DEFAULT 'processing',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        # Keep the idempotency table bounded.
+        # Migrate installations created by an earlier version.
         await conn.execute(
-            "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '7 days'"
+            "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processing'"
+        )
+        await conn.execute(
+            "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+        )
+        # Retain processed-update markers for 30 days, then clean them up.
+        await conn.execute(
+            "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '30 days'"
         )
 
     http_client = httpx.AsyncClient(
@@ -217,16 +227,24 @@ async def process_message(message: dict[str, Any]) -> None:
     # One persistent ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
-    # A PostgreSQL advisory lock serializes messages for the same chat even
-    # when Vercel sends concurrent requests to different function instances.
+    # Use a session-level advisory lock without opening a long-running SQL
+    # transaction. The direct PostgreSQL connection stays pinned until unlock.
     lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
     async with db_pool.acquire() as lock_conn:
-        # Transaction-scoped advisory lock is safe with transaction poolers.
-        async with lock_conn.transaction():
-            await lock_conn.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                lock_key,
-            )
+        lock_acquired = False
+        deadline = asyncio.get_running_loop().time() + 45
+        try:
+            while not lock_acquired:
+                lock_acquired = await lock_conn.fetchval(
+                    "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+                    lock_key,
+                )
+                if lock_acquired:
+                    break
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError("Timed out waiting for this chat's previous request")
+                await asyncio.sleep(0.25)
+
             session = await session_service.get_session(
                 app_name=APP_NAME,
                 user_id=sender_id,
@@ -255,11 +273,21 @@ async def process_message(message: dict[str, Any]) -> None:
                         if part.text:
                             response_parts.append(part.text)
 
-            answer = "\n".join(response_parts).strip()
+            answer = "\\n".join(response_parts).strip()
             if not answer:
                 answer = "I could not produce a response. Please try again."
 
             await send_telegram_message(chat_id, answer)
+        finally:
+            if lock_acquired:
+                try:
+                    await lock_conn.fetchval(
+                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                        lock_key,
+                    )
+                except Exception:
+                    logger.exception("Could not explicitly release chat advisory lock")
+
 
 
 @app.post("/telegram-webhook")
@@ -312,12 +340,16 @@ async def telegram_webhook(
 
     update_id = body["update_id"]
 
-    # Atomic idempotency claim: Telegram may retry a webhook delivery.
+    # Claim the update atomically. A stuck "processing" claim can be reclaimed
+    # after six minutes if a serverless invocation was terminated unexpectedly.
     async with db_pool.acquire() as conn:
         inserted = await conn.fetchval(
-            """INSERT INTO telegram_updates(update_id)
-               VALUES($1)
-               ON CONFLICT(update_id) DO NOTHING
+            """INSERT INTO telegram_updates(update_id, status, created_at, updated_at)
+               VALUES($1, 'processing', NOW(), NOW())
+               ON CONFLICT(update_id) DO UPDATE
+                 SET status='processing', updated_at=NOW()
+               WHERE telegram_updates.status <> 'processed'
+                 AND telegram_updates.updated_at < NOW() - INTERVAL '6 minutes'
                RETURNING update_id""",
             update_id,
         )
@@ -327,6 +359,11 @@ async def telegram_webhook(
 
     try:
         await process_message(message)
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telegram_updates SET status='processed', updated_at=NOW() WHERE update_id=$1",
+                update_id,
+            )
         return {"ok": True}
     except httpx.TimeoutException:
         logger.exception("Telegram or network request timed out")
@@ -338,10 +375,10 @@ async def telegram_webhook(
         # Never log the message body, Telegram token, or Google API key.
         logger.exception("ADK message processing failed")
 
-    # Delete the claim so Telegram's retry can attempt the update again.
+    # Release the claim so Telegram's retry can attempt the update again.
     async with db_pool.acquire() as conn:
         await conn.execute(
-            "DELETE FROM telegram_updates WHERE update_id=$1",
+            "DELETE FROM telegram_updates WHERE update_id=$1 AND status='processing'",
             update_id,
         )
 
