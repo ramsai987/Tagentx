@@ -4,6 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import asyncpg
 import httpx
@@ -38,13 +39,46 @@ db_pool: asyncpg.Pool | None = None
 http_client: httpx.AsyncClient | None = None
 
 
+def normalize_postgres_url(url: str, scheme: str) -> str:
+    """Normalize provider URLs for asyncpg/SQLAlchemy.
+
+    Neon-style URLs may include channel_binding, which asyncpg does not
+    implement as a connection option. TLS is enforced explicitly by callers.
+    """
+    parsed = urlsplit(url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in {"sslmode", "channel_binding"}
+    ]
+    return urlunsplit(
+        (scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment)
+    )
+
+
+def asyncpg_database_url(url: str) -> str:
+    """Return a libpq-style URL accepted by asyncpg.create_pool."""
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    return normalize_postgres_url(url, "postgresql")
+
+
 def adk_database_url(url: str) -> str:
-    """Convert a standard PostgreSQL URL to SQLAlchemy's asyncpg URL."""
+    """Return SQLAlchemy's asyncpg URL with TLS enforced."""
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if url.startswith("postgresql://"):
         url = "postgresql+asyncpg://" + url[len("postgresql://"):]
-    return url
+    parsed = urlsplit(url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in {"sslmode", "channel_binding", "ssl"}
+    ]
+    query.append(("ssl", "require"))
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment)
+    )
 
 
 @asynccontextmanager
@@ -71,7 +105,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters")
 
     db_pool = await asyncpg.create_pool(
-        DATABASE_URL,
+        asyncpg_database_url(DATABASE_URL),
         min_size=0,
         max_size=2,
         command_timeout=20,
