@@ -33,6 +33,7 @@ logger = logging.getLogger("tagentx")
 runner: Any | None = None
 session_service: Any | None = None
 genai_types: Any | None = None
+startup_error: str | None = None
 db_pool: asyncpg.Pool | None = None
 http_client: httpx.AsyncClient | None = None
 
@@ -81,7 +82,7 @@ def adk_database_url(url: str) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, session_service, db_pool, http_client, genai_types
+    global runner, session_service, db_pool, http_client, genai_types, startup_error
 
     startup_phase = "environment validation"
     try:
@@ -168,22 +169,34 @@ async def lifespan(app: FastAPI):
             app_name=APP_NAME,
             session_service=session_service,
         )
-    except Exception:
-        # Log the phase and traceback, but never log environment variable values.
+    except Exception as exc:
+        # Keep the ASGI function alive so /health can report a safe diagnostic
+        # instead of Vercel returning an opaque FUNCTION_INVOCATION_FAILED.
+        startup_error = f"{startup_phase}: {type(exc).__name__}"
         logger.exception("Application startup failed during phase: %s", startup_phase)
         if http_client:
-            await http_client.aclose()
+            try:
+                await http_client.aclose()
+            except Exception:
+                logger.exception("HTTP client cleanup failed")
             http_client = None
         if db_pool:
-            await db_pool.close()
+            try:
+                await db_pool.close()
+            except Exception:
+                logger.exception("Database pool cleanup failed")
             db_pool = None
         if session_service:
-            await session_service.close()
+            try:
+                await session_service.close()
+            except Exception:
+                logger.exception("ADK session service cleanup failed")
             session_service = None
         runner = None
-        raise
-
-    logger.info("TaGentx webhook service initialized")
+        genai_types = None
+    else:
+        startup_error = None
+        logger.info("TaGentx webhook service initialized")
     yield
 
     if http_client:
@@ -204,6 +217,11 @@ async def health():
 
 @app.get("/health")
 async def health_check():
+    if startup_error:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", "startup_error": startup_error},
+        )
     if not db_pool or not http_client or not runner:
         raise HTTPException(status_code=503, detail="Service not initialized")
     try:
