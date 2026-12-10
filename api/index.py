@@ -315,7 +315,7 @@ async def process_message(message: dict[str, Any]) -> None:
         raise RuntimeError("Google GenAI types are not initialized")
     content = genai_types.Content(
         role="user",
-        parts=[types.Part(text=text)],
+        parts=[genai_types.Part(text=text)],
     )
     response_parts: list[str] = []
 
