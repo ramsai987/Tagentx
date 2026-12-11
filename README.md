@@ -1,4 +1,3 @@
--------------------------
 # Telegram AI Agent Name As Tagentx 
 
 ## 1. Project Overview
