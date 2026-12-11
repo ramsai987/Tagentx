@@ -1,363 +1,193 @@
-# Telegram AI Agent Name As Tagentx 
+# TaGentx
 
-## 1. Project Overview
+A Telegram-based AI assistant that connects a Telegram bot to a Google Agent Development Kit (ADK) agent powered by Gemini.
 
-A Telegram-based AI assistant powered by Google Agent Development Kit (ADK) and Google's Gemini model. Users can communicate with the AI agent directly through Telegram.
+## Contents
 
-## 2. Requirements
+- [Overview](#overview)
+- [How it works](#how-it-works)
+- [Repository structure](#repository-structure)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Run the application](#run-the-application)
+- [Useful ADK commands](#useful-adk-commands)
+- [Security](#security)
+- [Known limitations](#known-limitations)
+- [Documentation](#documentation)
 
-### 2.1 Software Requirements
+## Overview
 
-- Python
-- Google ADK
-- Gemini API
-- Telegram account
-- Visual Studio Code
-- Git (optional)
+TaGentx receives text messages through Telegram, passes them to an ADK agent, and sends the agent's final text response back to the Telegram user.
 
-### 2.2 Python Dependencies
+The current implementation uses:
 
-```bash means in you vscode terminal 
+- **Google ADK** to define and run the agent.
+- **Google Gemini** as the configured language model.
+- **python-telegram-bot** to receive Telegram updates and send replies.
+- **python-dotenv** to load credentials from an environment file.
+- **InMemorySessionService** for temporary conversation session state.
 
-pip show python
-pip install google-adk
-pip install python-telegram-bot
-pip install python-dotenv
+## How it works
 
-```
+1. A user sends a message to the Telegram bot.
+2. The bot receives the update through Telegram polling.
+3. The bot checks the sender's Telegram user ID.
+4. The message is converted to ADK `Content`.
+5. The ADK runner sends it to the configured agent.
+6. The bot collects the final response text.
+7. The response is sent back to Telegram.
 
-### 2.3 API Credentials
+## Repository structure
 
-The project requires:
-
-- Gemini API key 
-- Telegram Bot Token
-- Telegram User ID
-
-Credentials are stored in the `.env` file.
-
-### 2.4 Hardware Requirements
-
-- Windows 10 or Windows 11
-- Minimum 4 GB RAM; 8 GB or more recommended
-- Sufficient storage
-- Stable internet connection
-
-### 2.5 Network Requirements
-
-The application communicates with:
-
-- `api.telegram.org` for Telegram communication.
-- `generativelanguage.googleapis.com` for Gemini API requests.
-
-An unstable connection may cause timeouts, DNS failures, and connection errors.
-
-## 3. Project Structure
-STRUCTURE FOR FOLDER CRETATION TO THE PROJECT
-'''Tangent\
-│
-├──.venv\
-├──README.md
-│
-├── X_Agent\
+```text
+Tagentx/
+├── .venv/                         # Local Python virtual environment (not committed)
+├── .gitignore
+├── README.md
+├── X_Agent/
 │   ├── __init__.py
-│   ├── agent.py
-│   └── .env
-│
-└── telegram_integration\
-    ├── __init__.py
-    ├── bot.py
-    └── requirements.txt
-'''
-## 4.1 installation
-
-Activate the virtual environment:
-
-```powershell
-
-.\.venv\Scripts\Activate.ps1
-
+│   ├── agent.py                   # ADK agent and Gemini configuration
+│   └── .env                       # Local credentials (do not commit)
+├── telegram_integration/
+│   ├── __init__.py
+│   ├── bot.py                     # Telegram bot and ADK integration
+│   └── requirements.txt           # Python dependencies
+└── docs/
+    ├── ARCHITECTURE.md            # Components and message flow
+    └── SETUP.md                   # Detailed installation and configuration
 ```
 
-Install dependencies:
+## Requirements
 
-```powershell
+- Python 3.10 or a version supported by the installed Google ADK release.
+- A Google Gemini API key.
+- A Telegram bot token.
+- Your Telegram numeric user ID.
+- Internet access.
+- Git and Visual Studio Code (recommended).
 
-pip install -r telegram_integration/requirements.txt
+> Dependency versions are currently not pinned. For reproducible deployments, add tested version constraints to `telegram_integration/requirements.txt`.
 
-```
-## 4.2 adk X_agent set_up
+## Quick start
 
-## step-1
-'''bash
+Run these commands from the repository root.
 
-adk --version
-python --version
-google-adk --version 
-
-'''
----check these versions correctly installed or not---
-## step-2
-
-adk create youragent_name ex-adk create X_Agent
-
-- it contains the follwing
-- ask the llm model 1,2,3
-- selcect the llm model 1,2,3 any model...
-
-- than ask google or openai or any other model like 1,2,3
-- if you select google then create the google api key...
-
-- it ask the google api after paste the google api key it will automatically store in the .env file...
-- than after it run the agent with command ....>
-
-- activate the virtual environment with command
-- source .venv/scripts/activate
-
-## step-3
-
-- than run the agent with command
-'''bash
-        adk run youragent_name ex:-adk run X_Agent
-'''
-- start comunicate with your agent by hi in your terminial at root_agent.
-
-## step-4
-Google ADK CLI Commands
-
-Command         	     --Purpose
-adk run X_Agent	         --Runs the agent in terminal mode.
-adk api_server X_Agent   --Starts the ADK API server.
-adk web	                 --Starts the ADK web interface for testing agents.
-adk web --port 8000	     --Starts the web interface on port 8000.
-
-Uses
-1. adk run X_Agent
-- Chat with the agent through the terminal.
-- Test agent responses.
-
-2. adk api_server X_Agent
-- Exposes agent functionality through REST API endpoints.
-- Allows external applications to communicate with the agent.
-
-3. adk web
-- Opens a browser-based interface.
-- Test agents and conversations.
-- Inspect sessions and agent responses.
-
-4. adk web --port 8000
-- http generate the like open it in any browser in local host
-
-## 5. Execution
-
-Run the Telegram bot:
-
-```powershell
-
-python -m telegram_integration.bot
-
-```
-
-Press `Ctrl + C` to stop the application.
-
-## 6. Telegram Bot API Integration
-
-### 6.1 Introduction
-
-The Telegram Bot API allows the application to communicate with users through Telegram. The bot receives user messages and sends AI-generated responses.
-
-### 6.2 Bot Creation
-
-1. Open Telegram.
-2. Search for `@BotFather`.
-3. Send `/newbot`.
-4. Enter a bot name.
-5. Choose a unique username.
-6. Copy the generated bot token.
-
-The bot token is used to authenticate the application with Telegram.
-
-### 6.3 Telegram Python Library
-
-The project uses `python-telegram-bot` to interact with the Telegram Bot API.
-
-Install:
+### 1. Clone the repository
 
 ```bash
-pip install python-telegram-bot
+git clone https://github.com/ramsai987/Tagentx.git
+cd Tagentx
 ```
 
-Main components:
+### 2. Create and activate a virtual environment
 
-| Component            |Purpose                               |
+**Windows PowerShell:**
 
-| `ApplicationBuilder` | Creates the Telegram bot application |
-| `CommandHandler`     | Handles commands such as `/start`    |
-| `MessageHandler`     | Handles incoming text messages       |
-| `filters`            | Filters incoming updates             |
-| `send_message()`     | Sends responses to users             |
-| `run_polling()`      | Continuously checks for new updates  |
-
-### 6.4 Authentication
-
-The Telegram bot token and authorized Telegram user ID are stored in the `.env` file.
-
-```env
-TELEGRAM_BOT_TOKEN=your_bot_token
-TELEGRAM_USER_ID=your_user_id
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
-The application checks the user's Telegram ID before processing messages.
+If PowerShell blocks script activation, use Command Prompt:
 
-### 6.5 Message Communication Flow
+```bat
+.venv\Scripts\activate.bat
+```
 
-1. User sends a message through Telegram.
-2. Telegram receives the message.
-3. The bot retrieves updates using polling.
-4. Python processes the incoming message.
-5. The message is forwarded to the Google ADK agent.
-6. The generated response is sent back to Telegram.
+### 3. Install dependencies
 
----
+```bash
+python -m pip install --upgrade pip
+pip install -r telegram_integration/requirements.txt
+```
 
-## 7. Google Gemini API Integration
+### 4. Configure credentials
 
-### 7.1 Introduction
-
-Google Gemini is the large language model used by the AI agent to understand user messages and generate responses.
-
-The project uses Google Agent Development Kit (ADK) to connect the application to Gemini.
-
-### 7.2 API Key Generation
-
-1. Open [Google AI Studio](https://aistudio.google.com/).
-2. Sign in with your Google account.
-3. Navigate to API keys.
-4. Create an API key.
-5. Copy the generated key.
-6. Store it securely in the `.env` file.
+Create the file `X_Agent/.env` and add the variables shown below. Replace the example values with your own credentials.
 
 ```env
 GOOGLE_API_KEY=your_gemini_api_key
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+TELEGRAM_USER_ID=your_numeric_telegram_user_id
 ```
 
-Never publish the API key in public repositories.
+Do not add quotes unless your credential requires them. Never commit this file.
 
-### 7.3 Google ADK Installation
-
-Install Google ADK:
+### 5. Start the Telegram bot
 
 ```bash
-pip install google-adk
+python -m telegram_integration.bot
 ```
 
-### 7.4 Agent Configuration
+Open Telegram, find your bot, send `/start`, and then send a text message.
 
-The agent is configured in `X_Agent/agent.py`.
-- it alredy gives the code automatically while create agent using adk
+Stop the local process with `Ctrl + C`.
 
-```python
-from google.adk.agents.llm_agent import Agent
+For detailed setup and troubleshooting, read [docs/SETUP.md](docs/SETUP.md).
 
-root_agent = Agent(
-    model="gemini-3.5-flash",
-    name="root_agent",
-    description="A helpful assistant for user questions.",
-    instruction="Answer user questions to the best of your knowledge."
-)
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_API_KEY` | Authenticates requests to the Gemini API through Google ADK |
+| `TELEGRAM_BOT_TOKEN` | Authenticates the application with the Telegram Bot API |
+| `TELEGRAM_USER_ID` | Numeric Telegram ID allowed to use the agent |
+
+The environment file is loaded from `X_Agent/.env` by `telegram_integration/bot.py`.
+
+The agent's model, name, description, and instruction are configured in `X_Agent/agent.py`.
+
+## Run the application
+
+The Telegram integration is the normal application entry point:
+
+```bash
+python -m telegram_integration.bot
 ```
 
-**Configuration parameters:**
+You can also test the ADK agent independently from the repository root:
 
-| Parameter         | Description                   |
-
-| `model`           | Specifies the Gemini model    |
-| `name`            | Defines the agent name        |
-| `description`     | Describes the agent's purpose |
-| `instruction`     | Defines the agent's behavior  |
-
-### 7.5 Google ADK Components
-
-| Component                | Purpose                                  |
-
-| `Agent`                  | Defines the AI agent                     |
-| `Runner`                 | Executes the agent                       |
-| `InMemorySessionService` | Manages temporary conversation sessions  |
-| `Content`                | Represents message content               |
-| `Part`                   | Represents individual content parts      |
-
-### 7.6 Request and Response Flow
-
-1. The Telegram bot receives a user message.
-2. The bot creates an ADK message.
-3. The ADK Runner passes the message to the agent.
-4. The agent sends the request to the configured Gemini model.
-5. Gemini generates a response.
-6. ADK returns the response to the Telegram bot.
-7. The bot sends the response to the user.
-
-### 7.7 API Authentication
-
-The Gemini API key is loaded from environment variables using `python-dotenv`.
-
-```python
-from dotenv import load_dotenv
-import os
-
-load_dotenv()
-
-api_key = os.getenv("GOOGLE_API_KEY")
+```bash
+adk run X_Agent
 ```
 
-Google ADK uses the configured environment and model integration to authenticate requests.
+The ADK command is useful for isolating agent configuration from Telegram integration issues.
 
-### 7.8 Session Management
+## Useful ADK commands
 
-The project uses `InMemorySessionService` to maintain temporary conversation sessions.
+| Command | Purpose |
+|---|---|
+| `adk --version` | Display the installed ADK CLI version |
+| `adk run X_Agent` | Run the agent in the terminal |
+| `adk api_server X_Agent` | Start the ADK API server |
+| `adk web` | Start the ADK web development interface |
+| `adk web --port 8000` | Start the ADK web interface on port 8000 |
 
-**Limitation:** Session data is lost when the application stops or restarts. Persistent database storage can be added in a future version.
+Run these commands from the repository root with the virtual environment activated.
 
----
+## Security
 
-## 8. Combined System Architecture
+- Keep `X_Agent/.env` out of version control.
+- Never hardcode API keys or bot tokens in source files.
+- Do not publish credentials in screenshots, logs, issues, or chat messages.
+- Restrict bot access using the configured Telegram user ID.
+- If a token or key is exposed, revoke it and generate a replacement.
+- Do not commit your virtual environment.
 
-```text
-Telegram User
-      |
-      v
-Telegram Bot API
-      |
-      v
-Python Telegram Bot
-      |
-      v
-Google ADK Runner
-      |
-      v
-Root Agent
-      |
-      v
-Google Gemini Model
-      |
-      v
-Generated Response
-      |
-      v
-Telegram Bot API
-      |
-      v
-Telegram User
-```
+## Known limitations
 
-## 9. API Security
+- **In-memory sessions:** conversation session state is stored using `InMemorySessionService`. It is not durable across application restarts.
+- **Single configured user:** the current bot checks one configured Telegram user ID.
+- **Text messages:** the current message handler processes text messages, not voice, image, or document inputs.
+- **Polling mode:** the bot uses Telegram polling. A continuously running process is required while the bot is in use.
+- **Dependency versions:** dependencies are not pinned in the current requirements file.
 
-- Store API credentials in `.env`.
-- Never hardcode API keys in Python files.
-- Add `.env` to `.gitignore`.
-- Restrict bot access using Telegram user ID.
-- Revoke and replace exposed tokens immediately.
-- Never share credentials in screenshots, logs, or public repositories.
-## Telegram bot connect to your agent that can use tools in your adk agent.
-- use gitignore to avoid API keys to git.
+## Documentation
 
+- [Installation, environment setup, and troubleshooting](docs/SETUP.md)
+- [System architecture and message flow](docs/ARCHITECTURE.md)
 
+## License
+
+No license is currently specified. All rights and permissions remain with the repository owner unless a license is added.
