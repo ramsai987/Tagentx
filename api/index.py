@@ -378,9 +378,8 @@ async def telegram_webhook(
         if update_id in seen_update_ids:
             return {"ok": True, "duplicate": True}
         seen_update_ids.add(update_id)
-
-    if inserted is None:
-        return {"ok": True, "duplicate": True}
+        if len(seen_update_ids) > 10000:
+            seen_update_ids.pop()
 
     try:
         await process_message(message)
