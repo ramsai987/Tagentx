@@ -1,12 +1,10 @@
+import asyncio
 import re
 import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-
-import asyncpg
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -15,7 +13,6 @@ from fastapi.responses import HTMLResponse, JSONResponse
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
 ALLOWED_USER_IDS = {
     value.strip()
     for value in os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")
@@ -34,55 +31,15 @@ runner: Any | None = None
 session_service: Any | None = None
 genai_types: Any | None = None
 startup_error: str | None = None
-db_pool: asyncpg.Pool | None = None
+seen_update_ids: set[int] = set()
+update_lock = asyncio.Lock()
 http_client: httpx.AsyncClient | None = None
 
-
-def normalize_postgres_url(url: str, scheme: str) -> str:
-    """Normalize provider URLs for asyncpg/SQLAlchemy.
-
-    Neon-style URLs may include channel_binding, which asyncpg does not
-    implement as a connection option. TLS is enforced explicitly by callers.
-    """
-    parsed = urlsplit(url)
-    query = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in {"sslmode", "channel_binding"}
-    ]
-    return urlunsplit(
-        (scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment)
-    )
-
-
-def asyncpg_database_url(url: str) -> str:
-    """Return a libpq-style URL accepted by asyncpg.create_pool."""
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://"):]
-    return normalize_postgres_url(url, "postgresql")
-
-
-def adk_database_url(url: str) -> str:
-    """Return SQLAlchemy's asyncpg URL with TLS enforced."""
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://"):]
-    if url.startswith("postgresql://"):
-        url = "postgresql+asyncpg://" + url[len("postgresql://"):]
-    parsed = urlsplit(url)
-    query = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in {"sslmode", "channel_binding", "ssl"}
-    ]
-    query.append(("ssl", "require"))
-    return urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment)
-    )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, session_service, db_pool, http_client, genai_types, startup_error
+    global runner, session_service, http_client, genai_types, startup_error
 
     startup_phase = "environment validation"
     try:
@@ -90,7 +47,6 @@ async def lifespan(app: FastAPI):
             "TELEGRAM_BOT_TOKEN": BOT_TOKEN,
             "TELEGRAM_WEBHOOK_SECRET": WEBHOOK_SECRET,
             "GOOGLE_API_KEY": GOOGLE_API_KEY,
-            "DATABASE_URL": DATABASE_URL,
             "TELEGRAM_ALLOWED_USER_IDS": ",".join(ALLOWED_USER_IDS),
         }
         missing = [key for key, value in required.items() if not value]
@@ -107,35 +63,6 @@ async def lifespan(app: FastAPI):
                 "TELEGRAM_WEBHOOK_SECRET must be 32-256 valid Telegram secret characters"
             )
 
-        startup_phase = "PostgreSQL connection"
-        db_pool = await asyncpg.create_pool(
-            asyncpg_database_url(DATABASE_URL),
-            min_size=0,
-            max_size=2,
-            command_timeout=20,
-            ssl="require",
-        )
-
-        startup_phase = "Telegram updates table setup"
-        async with db_pool.acquire() as conn:
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS telegram_updates (
-                    update_id BIGINT PRIMARY KEY,
-                    status TEXT NOT NULL DEFAULT 'processing',
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-            """)
-            await conn.execute(
-                "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processing'"
-            )
-            await conn.execute(
-                "ALTER TABLE telegram_updates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
-            )
-            await conn.execute(
-                "DELETE FROM telegram_updates WHERE created_at < NOW() - INTERVAL '30 days'"
-            )
-
         startup_phase = "HTTP client setup"
         http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(45.0, connect=10.0),
@@ -144,24 +71,14 @@ async def lifespan(app: FastAPI):
 
         startup_phase = "Google ADK imports"
         from google.adk.runners import Runner
-        from google.adk.sessions import DatabaseSessionService
+        from google.adk.sessions import InMemorySessionService
         from google.genai import types as genai_types
 
         startup_phase = "ADK agent import"
         from X_Agent.agent import root_agent
 
-        startup_phase = "ADK database session service setup"
-        session_service = DatabaseSessionService(
-            db_url=adk_database_url(DATABASE_URL),
-            pool_size=1,
-            max_overflow=0,
-            pool_timeout=15,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-
-        startup_phase = "ADK database table preparation"
-        await session_service.prepare_tables()
+        startup_phase = "In-memory session service setup"
+        session_service = InMemorySessionService()
 
         startup_phase = "ADK runner setup"
         runner = Runner(
@@ -180,18 +97,7 @@ async def lifespan(app: FastAPI):
             except Exception:
                 logger.exception("HTTP client cleanup failed")
             http_client = None
-        if db_pool:
-            try:
-                await db_pool.close()
-            except Exception:
-                logger.exception("Database pool cleanup failed")
-            db_pool = None
-        if session_service:
-            try:
-                await session_service.close()
-            except Exception:
-                logger.exception("ADK session service cleanup failed")
-            session_service = None
+        session_service = None
         runner = None
         genai_types = None
     else:
@@ -201,8 +107,6 @@ async def lifespan(app: FastAPI):
 
     if http_client:
         await http_client.aclose()
-    if db_pool:
-        await db_pool.close()
     if session_service:
         await session_service.close()
 
@@ -249,7 +153,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   </section>
   <section class="grid" aria-label="Service checks">
     <article class="card"><div class="card-label">Application</div><div class="card-value" id="appValue">Checking…</div><div class="card-note">FastAPI runtime</div></article>
-    <article class="card"><div class="card-label">Database</div><div class="card-value" id="dbValue">Checking…</div><div class="card-note">PostgreSQL readiness</div></article>
+    <article class="card"><div class="card-label">Session storage</div><div class="card-value" id="dbValue">Checking…</div><div class="card-note">Temporary in-memory sessions</div></article>
     <article class="card"><div class="card-label">Health check latency</div><div class="card-value" id="latencyValue">—</div><div class="card-note">Time taken by /health</div></article>
   </section>
   <section class="details">
@@ -284,12 +188,12 @@ DASHBOARD_HTML = r"""<!doctype html>
       $("statusPill").className = "status " + (healthy ? "healthy" : "degraded");
       $("statusText").textContent = healthy ? "Operational" : "Degraded";
       $("headline").textContent = healthy ? "All systems operational" : "Service needs attention";
-      $("subheadline").textContent = healthy ? "The application and database health check passed." : "The application did not pass its readiness check.";
+      $("subheadline").textContent = healthy ? "The application health check passed." : "The application did not pass its readiness check.";
       setValue("appValue", healthy ? "Running" : "Not ready", healthy ? "ok" : "bad");
-      setValue("dbValue", healthy ? "Connected" : "Unverified", healthy ? "ok" : "bad");
+      setValue("dbValue", "In-memory", "ok");
       setValue("latencyValue", elapsed + " ms", elapsed < 1000 ? "ok" : "warn");
       $("detailState").textContent = healthy ? "Healthy" : (degraded ? "Degraded" : "HTTP " + response.status);
-      $("diagnostic").textContent = data.startup_error || (healthy ? "Database query succeeded" : (data.detail || "Health check failed"));
+      $("diagnostic").textContent = data.startup_error || (healthy ? "Application ready; sessions are temporary" : (data.detail || "Health check failed"));
       $("errorBox").style.display = healthy ? "none" : "block";
       $("errorBox").textContent = healthy ? "" : "Check your Vercel Function logs and environment variables for details.";
     } catch (error) {
@@ -297,7 +201,7 @@ DASHBOARD_HTML = r"""<!doctype html>
       $("statusPill").className = "status degraded"; $("statusText").textContent = "Unreachable";
       $("headline").textContent = "Cannot reach the application";
       $("subheadline").textContent = "The health endpoint did not return a valid response.";
-      setValue("appValue", "Unreachable", "bad"); setValue("dbValue", "Unknown", "warn");
+      setValue("appValue", "Unreachable", "bad"); setValue("dbValue", "In-memory", "ok");
       setValue("latencyValue", elapsed + " ms", "bad");
       $("detailState").textContent = "Connection failed";
       $("diagnostic").textContent = error.name || "Network error";
@@ -320,14 +224,8 @@ async def health_check():
             status_code=503,
             content={"status": "degraded", "startup_error": startup_error},
         )
-    if not db_pool or not http_client or not runner:
+    if not http_client or not runner or not session_service:
         raise HTTPException(status_code=503, detail="Service not initialized")
-    try:
-        async with db_pool.acquire() as conn:
-            await conn.fetchval("SELECT 1")
-    except Exception:
-        logger.exception("Health check database failure")
-        raise HTTPException(status_code=503, detail="Database unavailable")
     return {"status": "healthy"}
 
 
@@ -370,7 +268,7 @@ async def send_telegram_message(chat_id: int, text: str) -> None:
 
 
 async def process_message(message: dict[str, Any]) -> None:
-    if runner is None or session_service is None or db_pool is None:
+    if runner is None or session_service is None:
         raise RuntimeError("ADK service is not initialized")
 
     chat = message.get("chat") or {}
@@ -403,30 +301,7 @@ async def process_message(message: dict[str, Any]) -> None:
     # One persistent ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
-    # Use a transaction-scoped advisory lock only while creating the session.
-    # It is released before the Gemini request, so no DB transaction or pooled
-    # connection is held during model inference or Telegram delivery.
-    lock_key = f"{APP_NAME}:{sender_id}:{session_id}"
-    async with db_pool.acquire() as lock_conn:
-        async with lock_conn.transaction():
-            await lock_conn.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                lock_key,
-            )
-            session = await session_service.get_session(
-                app_name=APP_NAME,
-                user_id=sender_id,
-                session_id=session_id,
-            )
-            if session is None:
-                await session_service.create_session(
-                    app_name=APP_NAME,
-                    user_id=sender_id,
-                    session_id=session_id,
-                )
-
-    # ADK's DatabaseSessionService uses database row-level locking for
-    # concurrent PostgreSQL session writes across application instances.
+    # In-memory sessions are local to this running instance and are lost on restart.
     if genai_types is None:
         raise RuntimeError("Google GenAI types are not initialized")
     content = genai_types.Content(
@@ -465,9 +340,6 @@ async def telegram_webhook(
     if not secret_header or not hmac.compare_digest(secret_header, WEBHOOK_SECRET):
         raise HTTPException(status_code=403, detail="Forbidden")
 
-    if not db_pool:
-        raise HTTPException(status_code=503, detail="Service unavailable")
-
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -502,48 +374,27 @@ async def telegram_webhook(
         return {"ok": True}
 
     update_id = body["update_id"]
-
-    # Claim the update atomically. A stuck "processing" claim can be reclaimed
-    # after six minutes if a serverless invocation was terminated unexpectedly.
-    async with db_pool.acquire() as conn:
-        inserted = await conn.fetchval(
-            """INSERT INTO telegram_updates(update_id, status, created_at, updated_at)
-               VALUES($1, 'processing', NOW(), NOW())
-               ON CONFLICT(update_id) DO UPDATE
-                 SET status='processing', updated_at=NOW()
-               WHERE telegram_updates.status <> 'processed'
-                 AND telegram_updates.updated_at < NOW() - INTERVAL '6 minutes'
-               RETURNING update_id""",
-            update_id,
-        )
+    async with update_lock:
+        if update_id in seen_update_ids:
+            return {"ok": True, "duplicate": True}
+        seen_update_ids.add(update_id)
 
     if inserted is None:
         return {"ok": True, "duplicate": True}
 
     try:
         await process_message(message)
-        async with db_pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE telegram_updates SET status='processed', updated_at=NOW() WHERE update_id=$1",
-                update_id,
-            )
         return {"ok": True}
     except httpx.TimeoutException:
         logger.exception("Telegram or network request timed out")
     except httpx.HTTPStatusError:
         logger.exception("Telegram API returned an HTTP error")
-    except asyncpg.PostgresError:
-        logger.exception("PostgreSQL operation failed")
     except Exception:
         # Never log the message body, Telegram token, or Google API key.
         logger.exception("ADK message processing failed")
 
-    # Release the claim so Telegram's retry can attempt the update again.
-    async with db_pool.acquire() as conn:
-        await conn.execute(
-            "DELETE FROM telegram_updates WHERE update_id=$1 AND status='processing'",
-            update_id,
-        )
+    async with update_lock:
+        seen_update_ids.discard(update_id)
 
     return JSONResponse(
         status_code=503,
