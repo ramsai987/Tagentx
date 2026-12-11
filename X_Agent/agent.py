@@ -23,5 +23,4 @@ root_agent = Agent(
     name='taGentx',
     description='TaGentx, a helpful Telegram assistant for user questions.',
     instruction=INSTRUCTION,
-    tool=[google_search],
 )
