@@ -19,7 +19,7 @@ Emoji style:
 """
 
 root_agent = Agent(
-    model='gemini-4-hydrogen',
+    model='gemini-3.5-flash',
     name='taGentx',
     description='TaGentx, a helpful Telegram assistant for user questions.',
     instruction=INSTRUCTION,
