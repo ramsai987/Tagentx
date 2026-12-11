@@ -301,6 +301,19 @@ async def process_message(message: dict[str, Any]) -> None:
     # One persistent ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
+    # Session history exists only in this running Vercel instance.
+    session = await session_service.get_session(
+        app_name=APP_NAME,
+        user_id=sender_id,
+        session_id=session_id,
+    )
+    if session is None:
+        await session_service.create_session(
+            app_name=APP_NAME,
+            user_id=sender_id,
+            session_id=session_id,
+        )
+
     # In-memory sessions are local to this running instance and are lost on restart.
     if genai_types is None:
         raise RuntimeError("Google GenAI types are not initialized")
