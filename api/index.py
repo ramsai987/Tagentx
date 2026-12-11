@@ -107,8 +107,6 @@ async def lifespan(app: FastAPI):
 
     if http_client:
         await http_client.aclose()
-    if session_service:
-        await session_service.close()
 
 
 app = FastAPI(title="TaGentx Telegram Webhook", lifespan=lifespan)
@@ -298,7 +296,7 @@ async def process_message(message: dict[str, Any]) -> None:
         )
         return
 
-    # One persistent ADK session per Telegram private chat.
+    # One in-memory ADK session per Telegram private chat.
     session_id = f"telegram_{chat_id}"
 
     # Session history exists only in this running Vercel instance.
