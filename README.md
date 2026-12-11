@@ -54,11 +54,10 @@ An unstable connection may cause timeouts, DNS failures, and connection errors.
 
 ## 3. Project Structure
 STRUCTURE FOR FOLDER CRETATION TO THE PROJECT
-
-TaGentx\
+'''Tangent\
 │
-├── .venv\
-├── README.md
+├──.venv\
+├──README.md
 │
 ├── X_Agent\
 │   ├── __init__.py
@@ -69,8 +68,7 @@ TaGentx\
     ├── __init__.py
     ├── bot.py
     └── requirements.txt
-
-
+'''
 ## 4.1 installation
 
 Activate the virtual environment:
@@ -359,4 +357,7 @@ Telegram User
 - Restrict bot access using Telegram user ID.
 - Revoke and replace exposed tokens immediately.
 - Never share credentials in screenshots, logs, or public repositories.
-## end just basice agent that say hi through your telegram---you can add tools later..
+## Telegram bot connect to your agent that can use tools in your adk agent.
+- use gitignore to avoid API keys to git.
+
+
