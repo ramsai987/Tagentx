@@ -48,7 +48,7 @@ TELEGRAM FORMAT
 """
 
 root_agent = Agent(
-    model='gemini-3.1-flash-live-preview',
+    model='gemini-3.5-flash-lite',
     name='tagentx',
     description='Tagentx, a friendly personal assistant on Telegram.',
     instruction=INSTRUCTION,
