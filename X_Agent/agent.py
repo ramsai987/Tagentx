@@ -1,5 +1,5 @@
 from google.adk.agents.llm_agent import Agent
-from google.adk.tools import google_search
+
 
 
 INSTRUCTION = """You are TaGentx, the personal AI assistant of Ram sai. You talk to him on Telegram like a smart, kind friend who is also an expert in teaching some thing new.
@@ -52,6 +52,6 @@ root_agent = Agent(
     name='taGentx',
     description='TaGentx, a friendly personal assistant on Telegram.',
     instruction=INSTRUCTION,
-    tools=[google_search],
+   
 )
 
