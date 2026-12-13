@@ -26,6 +26,8 @@ TELEGRAM_CHUNK_SIZE = 3_900
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("tagentx")
+# httpx logs full request URLs, and Telegram URLs contain the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 runner: Any | None = None
 session_service: Any | None = None
@@ -122,17 +124,34 @@ DASHBOARD_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090d18">
+  <meta name="theme-color" content="#000000">
   <title>TaGentx · System status</title>
   <style>
-    :root{color-scheme:dark;--bg:#090d18;--panel:#111827;--line:#253247;--muted:#91a0b7;--text:#edf3ff;--green:#36d399;--red:#fb7185;--amber:#fbbf24;--blue:#7aa7ff}
-    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#1a2b49 0,transparent 55%),var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
-    main{width:min(920px,calc(100% - 32px));margin:0 auto;padding:58px 0 36px}.top{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:38px}.brand{display:flex;align-items:center;gap:12px}.logo{width:42px;height:42px;border:1px solid #344966;border-radius:13px;display:grid;place-items:center;background:#16243a;color:var(--blue);font-weight:800;font-size:19px}.eyebrow{color:var(--muted);font-size:11px;letter-spacing:.16em;text-transform:uppercase}.brand h1{font-size:19px;margin:1px 0 0;letter-spacing:-.03em}.updated{color:var(--muted);font-size:12px;text-align:right}
-    .hero{padding:27px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(135deg,#141f32,#101725);display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:16px}.hero h2{font-size:25px;letter-spacing:-.04em;margin:8px 0 4px}.hero p{margin:0;color:var(--muted)}.status{display:inline-flex;align-items:center;gap:8px;border-radius:99px;padding:6px 11px;background:#1c2938;color:var(--muted);font-size:12px;font-weight:700}.dot{width:8px;height:8px;border-radius:50%;background:currentColor}.healthy{color:var(--green);background:#123027}.degraded{color:var(--red);background:#351e29}.checking{color:var(--amber);background:#352d1b}
-    .button{border:1px solid #354760;border-radius:10px;padding:10px 14px;background:#1b2b43;color:var(--text);font-weight:650;cursor:pointer}.button:hover{background:#263a58}.button:disabled{opacity:.55;cursor:wait}
-    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0}.card{border:1px solid var(--line);border-radius:15px;background:rgba(17,24,39,.88);padding:19px;min-height:136px}.card-label{color:var(--muted);font-size:12px}.card-value{font-size:20px;font-weight:700;margin:13px 0 4px}.card-note{font-size:12px;color:var(--muted)}.ok{color:var(--green)}.bad{color:var(--red)}.warn{color:var(--amber)}
-    .details{border:1px solid var(--line);border-radius:15px;background:rgba(17,24,39,.88);padding:20px;margin-top:14px}.details h3{font-size:14px;margin:0 0 14px}.row{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #202c3e;font-size:13px}.row span:first-child{color:var(--muted)}.row span:last-child{text-align:right;overflow-wrap:anywhere}.footer{color:#718099;font-size:12px;margin-top:22px;text-align:center}.error{color:var(--red);font-size:13px;margin-top:12px;display:none}
-    @media(max-width:650px){main{padding-top:30px}.top{align-items:flex-start}.hero{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.card{min-height:110px}.updated{max-width:125px}}
+    :root{color-scheme:dark}
+    *{box-sizing:border-box}
+    body{margin:0;background:#000;color:#fff;font:15px/1.5 system-ui,sans-serif;min-height:100vh}
+    main{width:min(920px,calc(100% - 32px));margin:0 auto;padding:48px 0 36px}
+    .top,.brand,.hero,.row{display:flex;justify-content:space-between;align-items:center;gap:16px}
+    .top{margin-bottom:32px}.brand{justify-content:flex-start}
+    .logo{width:42px;height:42px;border:1px solid #fff;border-radius:12px;display:grid;place-items:center;font-weight:800;font-size:19px}
+    .eyebrow{font-size:11px;letter-spacing:.16em;text-transform:uppercase}
+    h1{font-size:19px;margin:0}.updated{font-size:12px;text-align:right}
+    .hero,.card,.details{border:1px solid #fff;border-radius:14px;padding:20px}
+    .hero h2{font-size:25px;margin:8px 0 4px}.hero p{margin:0}
+    .status{display:inline-flex;align-items:center;gap:8px;border:1px solid #fff;border-radius:99px;padding:5px 11px;font-size:12px;font-weight:700}
+    .dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+    .healthy{background:#fff;color:#000}.degraded{border-style:dashed}.checking{border-style:dotted}
+    .button{border:1px solid #fff;border-radius:10px;padding:10px 14px;background:#000;color:#fff;font-weight:650;cursor:pointer}
+    .button:hover{background:#fff;color:#000}.button:disabled{cursor:wait;border-style:dotted}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0}
+    .card-label,.card-note{font-size:12px}.card-value{font-size:20px;font-weight:700;margin:12px 0 4px}
+    .bad{text-decoration:underline}.warn{font-style:italic}
+    .details h3{font-size:14px;margin:0 0 14px}
+    .row{padding:10px 0;border-top:1px solid #fff;font-size:13px}
+    .row span:last-child{text-align:right;overflow-wrap:anywhere}
+    .footer{font-size:12px;margin-top:22px;text-align:center}
+    .error{font-size:13px;margin-top:12px;display:none;font-weight:700}
+    @media(max-width:650px){.hero{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
@@ -326,6 +345,10 @@ async def process_message(message: dict[str, Any]) -> None:
         session_id=session_id,
         new_message=content,
     ):
+        if event.error_code:
+            logger.error("Model error: %s %s", event.error_code, event.error_message)
+        if event.is_final_response() and not event.content:
+            logger.warning("Empty model reply, finish_reason=%s", event.finish_reason)
         if event.is_final_response() and event.content:
             for part in event.content.parts or []:
                 if part.text:
@@ -394,19 +417,18 @@ async def telegram_webhook(
 
     try:
         await process_message(message)
-        return {"ok": True}
-    except httpx.TimeoutException:
-        logger.exception("Telegram or network request timed out")
-    except httpx.HTTPStatusError:
-        logger.exception("Telegram API returned an HTTP error")
-    except Exception:
+    except Exception as exc:
         # Never log the message body, Telegram token, or Google API key.
-        logger.exception("ADK message processing failed")
+        logger.error("Message processing failed: %s", type(exc).__name__)
+        if "RESOURCE_EXHAUSTED" in str(exc):
+            reply = "I have hit the Gemini usage limit. Please try again later."
+        else:
+            reply = "Something went wrong. Please send your message again."
+        try:
+            await send_telegram_message(chat["id"], reply)
+        except Exception as send_exc:
+            logger.error("Could not send the error reply: %s", type(send_exc).__name__)
 
-    async with update_lock:
-        seen_update_ids.discard(update_id)
-
-    return JSONResponse(
-        status_code=503,
-        content={"ok": False, "error": "Temporary processing failure"},
-    )
+    # Always acknowledge: a non-2xx status makes Telegram resend the same
+    # update, and every resend calls Gemini again.
+    return {"ok": True}
